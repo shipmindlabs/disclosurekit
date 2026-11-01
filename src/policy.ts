@@ -17,7 +17,30 @@
  * article it was made under. Bump it whenever a trigger, an exemption or an
  * obligation's wording changes here.
  */
-export const RULES_VERSION = "eu-ai-act-article-50@1";
+export const RULES_VERSION = "eu-ai-act-article-50@2";
+
+/**
+ * The date from which Article 50 applies: Article 113 of Regulation (EU)
+ * 2024/1689.
+ */
+const ARTICLE_50_APPLIES_FROM = { iso: "2026-08-02", inWords: "2 August 2026" } as const;
+
+/**
+ * The date by which the Article 50(2) marking has to be in place for a system
+ * placed on the market before Article 50 applied: Article 111(4) of Regulation
+ * (EU) 2024/1689, as inserted by Regulation (EU) 2026/1744 of 8 July 2026
+ * (OJ L, 24.7.2026, ELI http://data.europa.eu/eli/reg/2026/1744/oj).
+ *
+ * The operative wording of that paragraph is deliberately not quoted here:
+ * EUR-Lex was unreachable when this was written, so the date is what consistent
+ * secondary reports of the amendment give, not what the OJ text was read to
+ * say. Check the ELI link before relying on it.
+ */
+const MARKING_DEADLINE = { iso: "2026-12-02", inWords: "2 December 2026" } as const;
+
+const MARKING_DEADLINE_NOTE =
+  `placed on the market before ${ARTICLE_50_APPLIES_FROM.inWords}: Article 111(4) sets ` +
+  `${MARKING_DEADLINE.inWords} as the date by which the marking must be in place`;
 
 /** Who carries an obligation. The article splits them deliberately. */
 export type Bearer = "provider" | "deployer";
@@ -59,6 +82,12 @@ export type SystemProfile = {
   deepfake?: Answer;
   emotionRecognition?: Answer;
   biometricCategorisation?: Answer;
+  /**
+   * When the system was placed on the market, as an ISO `YYYY-MM-DD` date. It
+   * decides the deadline for the Article 50(2) marking and never the duty, so
+   * an omitted field and an "unknown" leave the duty standing and ask nothing.
+   */
+  placedOnMarket?: string | "unknown";
 
   /* Exemptions the article recognises. Each one is a claim the operator makes
    * and must be able to defend, which is why they are recorded in the log. */
@@ -144,12 +173,45 @@ export type Assessment = {
   readonly needsReview: readonly Review[];
 };
 
+function isCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+/**
+ * Whether the system was placed on the market before Article 50 applied.
+ *
+ * A string that is not a calendar date is refused rather than sent to
+ * `needsReview`: there is no duty waiting on it, only a field nobody can read.
+ */
+function placedBeforeArticle50(profile: SystemProfile): boolean {
+  const placed = profile.placedOnMarket;
+  if (placed === undefined || placed === "unknown") return false;
+  if (!isCalendarDate(placed)) {
+    throw new RangeError(
+      `placedOnMarket is not a calendar date: ${JSON.stringify(placed)}. ` +
+        'Expected an ISO YYYY-MM-DD date, or "unknown".',
+    );
+  }
+  // Both sides are ISO YYYY-MM-DD, so comparing them as strings compares dates.
+  return placed < ARTICLE_50_APPLIES_FROM.iso;
+}
+
 /**
  * Assess a profile. Obligations addressed to a role you do not hold are left
  * out of every list: they are not your exemptions, they are someone else's
  * duties.
  */
 export function assess(profile: SystemProfile): Assessment {
+  const placedEarly = placedBeforeArticle50(profile);
+
   const applies: Applied[] = [];
   const excluded: Exclusion[] = [];
   const needsReview: Review[] = [];
@@ -228,6 +290,9 @@ export function assess(profile: SystemProfile): Assessment {
       ),
   );
 
+  // A system that was already on the market owes the same mark by a later date.
+  // The date is an adaptation of the deadline, so it is carried as a note on an
+  // applied duty; an exemption, where there is one, still comes first.
   decide(
     OBLIGATIONS["art50-2"],
     trigger(
@@ -239,7 +304,8 @@ export function assess(profile: SystemProfile): Assessment {
         profile.assistiveEditingOnly,
         "whether the system performs only assistive standard editing that does not substantially alter the input data",
         "recorded as assistive standard editing that does not substantially alter the input data",
-      ),
+      ) ??
+      (placedEarly ? { adapted: MARKING_DEADLINE_NOTE } : undefined),
   );
 
   decide(
@@ -303,6 +369,7 @@ const QUESTIONS = [
   "deepfake",
   "emotionRecognition",
   "biometricCategorisation",
+  "placedOnMarket",
   "obviousFromContext",
   "assistiveEditingOnly",
   "artisticOrSatirical",
@@ -320,10 +387,8 @@ const QUESTIONS = [
  * not have to know the defaulting rule to tell them apart. So an unanswered
  * question is written down as "not stated" rather than as a no nobody made.
  */
-export function inputsOf(
-  profile: SystemProfile,
-): Readonly<Record<string, StatedInput | SystemProfile["role"]>> {
-  const stated: Record<string, StatedInput | SystemProfile["role"]> = { role: profile.role };
+export function inputsOf(profile: SystemProfile): Readonly<Record<string, StatedInput | string>> {
+  const stated: Record<string, StatedInput | string> = { role: profile.role };
   for (const question of QUESTIONS) {
     stated[question] = profile[question] ?? "not stated";
   }

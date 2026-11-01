@@ -112,6 +112,22 @@ test("marking is a requirement no wording can satisfy, and it says so", () => {
   assert.equal(disclosure.statement, "");
 });
 
+// The later deadline is not an excuse from the mark: the note travels with a
+// duty that is still reported as unmet by anything that was said.
+test("the 111(4) deadline travels with a mark that is still owed", () => {
+  const disclosure = disclose({
+    role: "provider",
+    generatesSyntheticContent: true,
+    placedOnMarket: "2026-05-01",
+  });
+
+  assert.equal(disclosure.notes.length, 1);
+  assert.match(disclosure.notes[0], /Article 50\(2\)/);
+  assert.match(disclosure.notes[0], /111\(4\)/);
+  assert.match(disclosure.notes[0], /2 December 2026/);
+  assert.deepEqual(disclosure.unmetByStatement, ["mark-machine-readable"]);
+});
+
 test("obligations met by speaking are not listed as unmet", () => {
   assert.deepEqual(disclose(chatbot, { text: words }).unmetByStatement, []);
 });

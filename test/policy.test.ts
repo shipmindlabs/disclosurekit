@@ -167,3 +167,64 @@ test("an unanswered law-enforcement claim reaches every obligation it could exem
   assert.deepEqual(ids(result.excluded), []);
   assert.deepEqual(ids(result.needsReview).sort(), ["art50-1", "art50-2", "art50-3"]);
 });
+
+// The date moves the deadline for the mark. It never moves the duty, so it can
+// only ever add a note to an applied obligation.
+test("a system on the market before the article applied carries the 111(4) deadline", () => {
+  const result = assess({
+    role: "provider",
+    generatesSyntheticContent: true,
+    placedOnMarket: "2026-05-01",
+  });
+  assert.deepEqual(ids(result.applies), ["art50-2"]);
+  assert.deepEqual(ids(result.needsReview), []);
+  assert.match(result.applies[0].note ?? "", /111\(4\)/);
+  assert.match(result.applies[0].note ?? "", /2 December 2026/);
+});
+
+test("a later date, an unknown and an omitted field leave the duty without a note", () => {
+  for (const placedOnMarket of ["2026-08-02", "2027-01-15", "unknown", undefined]) {
+    const result = assess({ role: "provider", generatesSyntheticContent: true, placedOnMarket });
+    assert.deepEqual(ids(result.applies), ["art50-2"]);
+    assert.equal(result.applies[0].note, undefined);
+    assert.deepEqual(ids(result.needsReview), []);
+  }
+});
+
+// A string nobody can read as a date is not an unanswered question: there is no
+// duty waiting on it, only a field that has to be fixed.
+test("a string that is not a calendar date is refused, and the field is named", () => {
+  assert.throws(
+    () =>
+      assess({
+        role: "provider",
+        generatesSyntheticContent: true,
+        placedOnMarket: "2026-02-30",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof RangeError);
+      assert.match(error.message, /placedOnMarket/);
+      return true;
+    },
+  );
+
+  assert.throws(
+    () => assess({ role: "provider", placedOnMarket: "last spring" }),
+    (error: unknown) => {
+      assert.ok(error instanceof RangeError);
+      assert.match(error.message, /placedOnMarket/);
+      return true;
+    },
+  );
+});
+
+test("an exemption still comes before the deadline note", () => {
+  const result = assess({
+    role: "provider",
+    generatesSyntheticContent: true,
+    placedOnMarket: "2026-05-01",
+    lawEnforcementAuthorised: true,
+  });
+  assert.deepEqual(ids(result.applies), []);
+  assert.deepEqual(ids(result.excluded), ["art50-2"]);
+});

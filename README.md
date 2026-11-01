@@ -8,9 +8,10 @@ themselves are short. What takes the time is working out which of them apply to
 your system, saying so in the right place, and being able to show months later
 that you did.
 
-This package works out which rules apply, tells you what a notice must contain
-and where it has to appear, and keeps the record. It does **not** write the
-notice, it does **not** mark content, and it is **not** legal advice.
+This package works out which rules apply — including the one deadline the
+article's own transitional rule moves — tells you what a notice must contain and
+where it has to appear, and keeps the record. It does **not** write the notice,
+it does **not** mark content, and it is **not** legal advice.
 
 ## What it decides
 
@@ -42,11 +43,18 @@ on each:
   but is written into the record as `"not stated"`, because the two are not the
   same claim.
 
-The article has applied since **2 August 2026**. This package does not reason
-about dates: it reads the system as you describe it today and assumes the
-article is in force. A decision taken under an older reading of the rules is
-recorded as what it was, by stamping the log with the version that was current
-then — `new EvidenceLog({ rules: "eu-ai-act-article-50@0" })`.
+The article has applied since **2 August 2026**. One date is read: a
+`placedOnMarket` earlier than that leaves Article 50(2) applied and adds a note
+that Article 111(4) sets **2 December 2026** as the date by which the marking
+must be in place. The date moves that deadline and never the duty, so a later
+date, an `"unknown"` and an omitted field all leave 50(2) applied with nothing to
+review, and a string that is not a calendar date is a `RangeError` rather than a
+question. That deadline is Article 111(4) of Regulation (EU) 2024/1689, as
+inserted by Regulation (EU) 2026/1744 of 8 July 2026 (OJ L, 24.7.2026). Nothing
+else here reasons about dates: it reads the system as you describe it today and
+assumes the article is in force. A decision taken under an older reading of the
+rules is recorded as what it was, by stamping the log with the version that was
+current then — `new EvidenceLog({ rules: "eu-ai-act-article-50@0" })`.
 
 > **This is not legal advice.** It is a map of the structure of one article,
 > written by engineers. It does not know your system, your national implementing
@@ -335,7 +343,7 @@ the wording that was shown, and the time:
 log.entries[0].detail.inputs;
 // { role: "provider", interactsWithPeople: true, deepfake: "not stated", … }
 log.entries[0].rules;
-// "eu-ai-act-article-50@1"
+// "eu-ai-act-article-50@2"
 ```
 
 A question nobody answered is written down as `"not stated"`, not as a no. It
