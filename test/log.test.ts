@@ -199,6 +199,63 @@ test("an exported record checks out against a plain sha256, without this library
   }
 });
 
+// The export is not a rendering of the record, it is the record: the bytes in
+// the file are the bytes that were hashed. A \u escape would still parse back
+// to the same string, but it would be a different line, and the digest a reader
+// computes over the line they have would no longer match the one it carries.
+test("the export is the hashed bytes, non-ASCII wording intact", () => {
+  const statement = "Ce visage a été généré par une IA 🎭.";
+  const profile: SystemProfile = { role: "deployer", deepfake: true };
+  const log = new EvidenceLog({ now: fixedClock() });
+  // No locale is given, so the detail carries an undefined value that has to be
+  // dropped rather than written as null.
+  recordDecision(log, profile, disclose(profile, { text: { "artificial-content": statement } }));
+  log.append("disclosure-shown", { path: "/galerie", statement });
+
+  const exported = log.toJSONL();
+  const lines = exported.split("\n").filter((line) => line !== "");
+  assert.equal(lines.length, 2);
+
+  // Raw UTF-8: the diacritics and the emoji stand in the file as written.
+  assert.ok(exported.includes(statement));
+  assert.ok(!exported.includes("\\u"));
+
+  for (const line of lines) {
+    const record = JSON.parse(line) as Entry;
+    assert.deepEqual(Object.keys(record), [...Object.keys(record)].sort());
+    assert.deepEqual(Object.keys(record.detail), [...Object.keys(record.detail)].sort());
+
+    // Take the hash member back out of the line and what is left is exactly
+    // what was digested — no re-serialisation involved.
+    const member = `,"hash":"${record.hash}"`;
+    assert.ok(line.includes(member));
+    assert.equal(
+      createHash("sha256").update(line.replace(member, ""), "utf8").digest("hex"),
+      record.hash,
+    );
+  }
+
+  const decision = JSON.parse(lines[0]) as Entry;
+  assert.equal(decision.detail.statement, statement);
+  assert.ok(!("locale" in decision.detail));
+  assert.ok(!lines[0].includes("locale"));
+
+  const restored = EvidenceLog.fromJSONL(exported);
+  assert.equal(restored.verify().ok, true);
+  assert.equal(restored.toJSONL(), exported);
+
+  // One byte of one line, and the report says which line.
+  const tampered = [lines[0], lines[1].replace("/galerie", "/galeria")]
+    .map((line) => line + "\n")
+    .join("");
+  const reread = EvidenceLog.fromJSONL(tampered);
+  const result = reread.verify();
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.brokenAt, 1);
+  assert.equal(reread.entries[1].seq, 1);
+  assert.match(result.ok === false ? result.reason : "", /do not match the recorded hash/);
+});
+
 test("the wording that was shown is kept with the decision", () => {
   const profile: SystemProfile = { role: "deployer", deepfake: true };
   const log = new EvidenceLog({ now: fixedClock() });
