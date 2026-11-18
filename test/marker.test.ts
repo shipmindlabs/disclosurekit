@@ -48,6 +48,50 @@ class PretendSigner implements Marker {
   }
 }
 
+/** A marker that writes into bytes rather than into text. */
+class EmbeddedChunk implements Marker {
+  readonly name = "embedded-chunk";
+
+  async mark(target: MarkTarget): Promise<MarkResult> {
+    return {
+      marked: true,
+      method: "c2pa",
+      content: new Uint8Array([...(target.content as Uint8Array), 0x63, 0x32, 0x70, 0x61]),
+    };
+  }
+}
+
+/** Claims a mark and hands the same content back in a different wrapper. */
+class ReEncoder implements Marker {
+  readonly name = "re-encoder";
+
+  async mark(target: MarkTarget): Promise<MarkResult> {
+    return {
+      marked: true,
+      method: "c2pa",
+      content: new TextEncoder().encode(String(target.content)),
+    };
+  }
+}
+
+/** Reports no mark, and does not say why. */
+class SilentFailure implements Marker {
+  readonly name = "silent";
+
+  async mark(target: MarkTarget): Promise<MarkResult> {
+    return { marked: false, method: "none", content: target.content };
+  }
+}
+
+/** The marker whose signing service is down. */
+class BrokenMarker implements Marker {
+  readonly name = "broken";
+
+  async mark(): Promise<MarkResult> {
+    throw new Error("signing service unreachable");
+  }
+}
+
 test("a real mark reaches the log with its method and a digest of what went out", async () => {
   const log = new EvidenceLog({ now: fixedClock() });
   const result = await markContent(
@@ -127,4 +171,85 @@ test("marker records chain with the rest of the evidence and survive the export"
     ["assessment", "content-marked", "content-unmarked"],
   );
   assert.equal(EvidenceLog.fromJSONL(log.toJSONL()).verify().ok, true);
+});
+
+test("a mark in bytes is digested as the bytes that went out", async () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const pixels = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const result = await markContent(
+    new EmbeddedChunk(),
+    { content: pixels, mediaType: "image/png" },
+    log,
+  );
+
+  assert.equal(result.marked, true);
+  assert.equal((result.content as Uint8Array).length, 8);
+
+  const [entry] = log.entries;
+  assert.equal(entry.kind, "content-marked");
+  assert.equal(entry.detail.hash, sha256(result.content));
+  assert.notEqual(entry.detail.hash, sha256(pixels));
+  assert.equal(entry.detail.reason, undefined);
+  assert.equal(log.verify().ok, true);
+});
+
+// The check is over bytes, so content that only changed representation changed
+// nothing: a string and its UTF-8 encoding are the same content, and a marker
+// that hands one back for the other has still marked nothing.
+test("content handed back re-encoded rather than marked is recorded as unmarked", async () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const text = "A poem about the sea.";
+  const result = await markContent(new ReEncoder(), { content: text, mediaType: "text/plain" }, log);
+
+  assert.equal(result.marked, false);
+  assert.equal(result.content, text);
+  assert.match(result.detail ?? "", /no byte differs from the input/);
+
+  const [entry] = log.entries;
+  assert.equal(entry.kind, "content-unmarked");
+  assert.equal(entry.detail.marker, "re-encoder");
+  assert.equal(log.verify().ok, true);
+});
+
+test("a marker that reports no mark and gives no reason is recorded saying so", async () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const result = await markContent(
+    new SilentFailure(),
+    { content: "generated text", mediaType: "text/plain" },
+    log,
+  );
+
+  assert.equal(result.marked, false);
+
+  const [entry] = log.entries;
+  assert.equal(entry.kind, "content-unmarked");
+  assert.equal(entry.detail.marker, "silent");
+  assert.equal(entry.detail.reason, "the marker reported no mark and gave no reason");
+  assert.equal(log.verify().ok, true);
+});
+
+// A marker that threw marked nothing, and a record for a run that never
+// finished would be a line about something that did not happen.
+test("a marker that throws leaves the log untouched", async () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+
+  await assert.rejects(
+    () => markContent(new BrokenMarker(), { content: "generated text", mediaType: "text/plain" }, log),
+    /signing service unreachable/,
+  );
+
+  assert.deepEqual(log.entries, []);
+  assert.equal(log.verify().ok, true);
+});
+
+// The record has to prove which content went out without becoming a copy of it:
+// the digest is recomputable from the content, the content is not in the file.
+test("the record keeps a digest of what went out, not the content", async () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const content = "Draft minutes of the board meeting.";
+  await markContent(new AppendedComment(), { content, mediaType: "text/plain" }, log);
+
+  const exported = log.toJSONL();
+  assert.ok(!exported.includes("board meeting"));
+  assert.ok(exported.includes(sha256(`${content}\n<!-- artificially generated -->`)));
 });

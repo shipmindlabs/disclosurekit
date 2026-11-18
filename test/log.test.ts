@@ -338,3 +338,204 @@ test("a log can be stamped with the rules a past decision was made under", () =>
   assert.equal(log.append("assessment", {}).rules, "eu-ai-act-article-50@0");
   assert.equal(log.verify().ok, true);
 });
+
+// A refusal is only useful if it says where to look, so each shape JSON would
+// rewrite is checked for the path it is reported at.
+test("a value JSON would rewrite is named by the place it sat in", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+
+  assert.throws(
+    () => log.append("assessment", { shown: [{ seen: new Set(["art50-1"]) }] }),
+    (error: unknown) => {
+      assert.ok(error instanceof UnrecordableDetail);
+      assert.equal(error.path, "detail.shown[0].seen");
+      assert.match(error.message, /a Set object/);
+      return true;
+    },
+  );
+
+  class Timestamped {
+    at = "2026-08-16T12:00:00.000Z";
+  }
+  assert.throws(
+    () => log.append("disclosure-shown", { shown: new Timestamped() }),
+    (error: unknown) => {
+      assert.ok(error instanceof UnrecordableDetail);
+      assert.equal(error.path, "detail.shown");
+      assert.match(error.message, /a Timestamped object/);
+      return true;
+    },
+  );
+
+  const detail: Record<string, unknown> = { path: "/chat" };
+  detail.self = detail;
+  assert.throws(
+    () => log.append("disclosure-shown", detail),
+    (error: unknown) => {
+      assert.ok(error instanceof UnrecordableDetail);
+      assert.equal(error.path, "detail.self");
+      assert.match(error.message, /circular reference/);
+      return true;
+    },
+  );
+
+  assert.throws(
+    () => log.append("assessment", { count: Number.POSITIVE_INFINITY }),
+    (error: unknown) => {
+      assert.ok(error instanceof UnrecordableDetail);
+      assert.match(error.message, /Infinity/);
+      return true;
+    },
+  );
+  assert.throws(() => log.append("assessment", { id: Symbol("art50-1") }), UnrecordableDetail);
+
+  assert.deepEqual(log.entries, []);
+  assert.equal(log.verify().ok, true);
+});
+
+// The detail is reduced before anything else happens, so a refused call costs
+// neither a sequence number nor an instant from the clock.
+test("a refused detail does not consume a sequence number or a timestamp", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const first = log.append("assessment", { obligations: ["art50-1"] });
+  assert.throws(() => log.append("disclosure-shown", { at: 10n }), UnrecordableDetail);
+
+  const second = log.append("disclosure-shown", { path: "/chat" });
+  assert.equal(second.seq, 1);
+  assert.equal(second.previousHash, first.hash);
+  assert.equal(second.at, "2026-08-16T12:00:01.000Z");
+  assert.equal(log.verify().ok, true);
+});
+
+test("toJSON is honoured where JSON honours it, and what it returns is checked too", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const entry = log.append("disclosure-shown", {
+    window: { toJSON: () => ({ from: "2026-08-02", to: "2026-08-16" }) },
+  });
+  assert.deepEqual(entry.detail.window, { from: "2026-08-02", to: "2026-08-16" });
+
+  assert.throws(
+    () => log.append("disclosure-shown", { shownAt: { toJSON: () => Number.NaN } }),
+    (error: unknown) => {
+      assert.ok(error instanceof UnrecordableDetail);
+      assert.equal(error.path, "detail.shownAt");
+      return true;
+    },
+  );
+  assert.equal(log.verify().ok, true);
+});
+
+test("null is a value JSON carries, and it is kept as one", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const entry = log.append("content-unmarked", { marker: "unmarked", hash: null });
+
+  assert.equal(entry.detail.hash, null);
+  assert.ok("hash" in entry.detail);
+  assert.match(log.toJSONL(), /"hash":null/);
+  assert.equal(EvidenceLog.fromJSONL(log.toJSONL()).verify().ok, true);
+});
+
+test("an object with no prototype is recorded as the object JSON would write", () => {
+  const bare = Object.create(null) as Record<string, unknown>;
+  bare.locale = "fr";
+
+  const log = new EvidenceLog({ now: fixedClock() });
+  const entry = log.append("disclosure-shown", { shown: bare });
+  assert.deepEqual(entry.detail.shown, { locale: "fr" });
+  assert.equal(log.verify().ok, true);
+});
+
+test("an empty detail is an empty object, not a missing one", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  const entry = log.append("exemption-claimed");
+
+  assert.deepEqual(entry.detail, {});
+  assert.ok(log.toJSONL().includes('"detail":{}'));
+  assert.equal(log.verify().ok, true);
+});
+
+// Stamping a log with an older reading of the article has to change the record,
+// not just a field beside it.
+test("the rules a decision was made under are inside the hash", () => {
+  const current = new EvidenceLog({ now: fixedClock() }).append("assessment", {});
+  const older = new EvidenceLog({
+    now: fixedClock(),
+    rules: "eu-ai-act-article-50@0",
+  }).append("assessment", {});
+
+  assert.equal(current.at, older.at);
+  assert.notEqual(current.hash, older.hash);
+});
+
+test("a hash algorithm this version cannot compute is not vouched for", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+
+  const foreign = structuredClone(log.entries) as Entry[];
+  (foreign[0] as { alg: string }).alg = "sha1";
+
+  const result = EvidenceLog.fromJSON(foreign).verify();
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.brokenAt, 0);
+  assert.match(result.ok === false ? result.reason : "", /hash algorithm sha1/);
+});
+
+test("reordered entries are caught by their own sequence numbers", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", { obligations: ["art50-1"] });
+  log.append("disclosure-shown", { path: "/chat" });
+
+  const swapped = [log.entries[1], log.entries[0]] as Entry[];
+  const result = EvidenceLog.fromJSON(swapped).verify();
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.brokenAt, 0);
+  assert.match(result.ok === false ? result.reason : "", /expected seq 0, found 1/);
+});
+
+test("an empty export is an empty file, and blank lines in one are not records", () => {
+  assert.equal(new EvidenceLog().toJSONL(), "");
+  assert.deepEqual(EvidenceLog.fromJSONL("").entries, []);
+  assert.equal(EvidenceLog.fromJSONL("\n  \n").verify().ok, true);
+
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+  log.append("disclosure-shown", { path: "/chat" });
+
+  const padded = log
+    .toJSONL()
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => `${line}\n\n`)
+    .join("");
+  const restored = EvidenceLog.fromJSONL(padded);
+  assert.deepEqual(restored.entries, log.entries);
+  assert.equal(restored.verify().ok, true);
+});
+
+test("a restored log is a snapshot, not a view of the one it came from", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+  const snapshot = EvidenceLog.fromJSON(log.entries);
+  log.append("disclosure-shown", { path: "/chat" });
+
+  assert.equal(snapshot.entries.length, 1);
+  assert.equal(log.entries.length, 2);
+  assert.equal(snapshot.verify().ok, true);
+});
+
+// A decision recorded without a notice has no empty notice either: the keys are
+// absent from the line rather than written as null.
+test("a decision with no disclosure writes none of the notice keys", () => {
+  const profile: SystemProfile = { role: "provider", interactsWithPeople: true };
+  const log = new EvidenceLog({ now: fixedClock() });
+  const entry = recordDecision(log, profile);
+
+  for (const key of ["statement", "locale", "elements", "unmetByStatement"]) {
+    assert.ok(!(key in entry.detail), `${key} should be absent`);
+  }
+
+  const [line] = log.toJSONL().split("\n");
+  assert.ok(!line.includes('"statement"'));
+  assert.ok(!line.includes("unmetByStatement"));
+  assert.equal(log.verify().ok, true);
+});
