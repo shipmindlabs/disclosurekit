@@ -61,6 +61,13 @@ export {
 } from "./log.ts";
 
 export {
+  coverage,
+  type Coverage,
+  type ObligationCoverage,
+  type OpenQuestion,
+} from "./coverage.ts";
+
+export {
   disclosureFor,
   withDisclosure,
   type Handler,

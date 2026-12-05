@@ -365,6 +365,37 @@ log.verify();
 This does not stop anyone from editing the file — no library can — it makes the
 edit show.
 
+### What the file can show
+
+The log is the only thing in the room when someone asks. `coverage()` reads it
+and nothing else: the last recorded assessment says which duties were owed, and
+the records after it either show those duties were carried out or they do not.
+
+```ts
+import { coverage } from "disclosurekit";
+
+coverage(log).gaps;
+// ["Article 50(2) (art50-2): no record of content being marked"]
+```
+
+Three readings it takes a position on:
+
+- **A header is not a mark.** Every response from a synthetic-content system
+  names `art50-2` in `AI-Disclosure`, and the `disclosure-shown` record names it
+  too. Only a `content-marked` record covers it, because only a marker marks.
+- **A later mark does not unmark what already went out.** A file with one
+  `content-marked` and one `content-unmarked` is a file showing content served
+  without a mark, so the duty comes back uncovered, carrying the reason from the
+  record that said so.
+- **Evidence belongs to the system it was recorded for.** When a profile
+  changes, a new `assessment` is appended; records written before it describe
+  the system as it was then and do not cover what is owed now.
+
+`covered` is true only when the chain verifies, the assessment left no question
+open, and every duty owed has a record behind it. What it cannot tell you is
+whether the words were the right words in the right place — that is still for a
+person to read.
+
 ### Reading it without this package
 
 `toJSONL()` writes one record per line, keys sorted and no whitespace: the same
@@ -416,6 +447,7 @@ are honest gaps rather than oversights.
 | Covered | Article 50(1)–(5): interaction, synthetic content, emotion recognition and biometric categorisation, deep fakes, public-interest text |
 | Disclosure | required elements, placement rules, your wording, `AI-Disclosure` header, optional JSON key |
 | Evidence | hash-chained append-only log, inputs and rule version on every record, marker outcomes with the digest of what went out, JSONL export verifiable with SHA-256 alone |
+| Reading it back | `coverage()` names the duties the file has no record behind, from the records alone |
 | Not yet | ready-made UI components, marker adapters for C2PA, transform-survival checks, other articles of the Act |
 
 The `AI-Disclosure` header is this package's own convention. No standard header
