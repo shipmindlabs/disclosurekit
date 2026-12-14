@@ -130,6 +130,9 @@ test("a file with no assessment shows nothing, and says so", () => {
   assert.equal(report.covered, false);
   assert.deepEqual(report.obligations, []);
   assert.match(report.gaps[0], /records no assessment/);
+  // Nothing read the system, so there is no version and no time to name.
+  assert.equal(report.rules, undefined);
+  assert.equal(report.assessedAt, undefined);
 });
 
 test("a file whose chain is broken cannot show anything, whatever it contains", async () => {
@@ -193,4 +196,175 @@ test("a duty this version cannot check is reported rather than passed", () => {
   assert.equal(report.covered, false);
   assert.deepEqual(report.obligations, []);
   assert.match(report.gaps[0], /cannot check/);
+});
+
+test("the reading is stamped with the rules the assessment was recorded under", () => {
+  const log = new EvidenceLog({ now: clock(), rules: "eu-ai-act-article-50@0" });
+  recordDecision(log, { role: "both" });
+
+  const report = coverage(log);
+  assert.equal(report.rules, "eu-ai-act-article-50@0");
+  assert.equal(report.assessedAt, log.entries[0].at);
+});
+
+test("a notice recorded twice is counted, and both records are named", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  const handler = withDisclosure(jsonHandler, chatbot, { ...notice, log });
+  await handler(new Request("https://example.com/chat"));
+  await handler(new Request("https://example.com/chat/stream"));
+
+  const [duty] = coverage(log).obligations;
+  assert.equal(duty.covered, true);
+  assert.match(duty.because, /recorded 2 times/);
+  assert.deepEqual(duty.entries, [1, 2]);
+});
+
+test("two marks are two records, and the duty stays covered", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  recordDecision(log, { role: "provider", generatesSyntheticContent: true });
+  await markContent(new AppendedComment(), { content: "one", mediaType: "text/plain" }, log);
+  await markContent(new AppendedComment(), { content: "two", mediaType: "text/plain" }, log);
+
+  const report = coverage(log);
+  assert.equal(report.covered, true);
+  assert.match(report.obligations[0].because, /marked and recorded 2 times/);
+  assert.deepEqual(report.obligations[0].entries, [1, 2]);
+});
+
+// Two records saying the same thing are one reason, not the same sentence twice.
+test("content unmarked twice for the same reason gives that reason once", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  recordDecision(log, { role: "provider", generatesSyntheticContent: true });
+  await markContent(new UnmarkedContent(), { content: "one", mediaType: "text/plain" }, log);
+  await markContent(new UnmarkedContent(), { content: "two", mediaType: "text/plain" }, log);
+
+  const [marking] = coverage(log).obligations;
+  assert.equal(marking.covered, false);
+  assert.match(marking.because, /content went out unmarked 2 times/);
+  assert.equal(marking.because.split("no marker configured").length - 1, 1);
+  assert.deepEqual(marking.entries, [1, 2]);
+});
+
+test("a record of unmarked content with no reason still counts against the duty", () => {
+  const log = new EvidenceLog({ now: clock() });
+  recordDecision(log, { role: "provider", generatesSyntheticContent: true });
+  log.append("content-unmarked", { marker: "a marker that wrote no reason" });
+
+  const [marking] = coverage(log).obligations;
+  assert.equal(marking.covered, false);
+  assert.match(marking.because, /no reason recorded/);
+  assert.deepEqual(marking.entries, [1]);
+});
+
+// Evidence belongs to the system it was recorded for, and marks are no
+// different from notices: describing the system again starts the window again.
+test("a mark recorded before the latest assessment does not carry over to it", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  const synthetic: SystemProfile = { role: "provider", generatesSyntheticContent: true };
+  recordDecision(log, synthetic);
+  await markContent(new AppendedComment(), { content: "one", mediaType: "text/plain" }, log);
+  assert.equal(coverage(log).covered, true);
+
+  recordDecision(log, synthetic);
+  const report = coverage(log);
+  assert.equal(report.covered, false);
+  assert.equal(report.obligations[0].because, "no record of content being marked");
+  assert.deepEqual(report.obligations[0].entries, []);
+});
+
+// Nothing under an open question is settled, which does not make the duties
+// that were settled disappear: the file has to name both.
+test("a question left open sits alongside the duties the file still owes", () => {
+  const log = new EvidenceLog({ now: clock() });
+  recordDecision(log, {
+    role: "both",
+    interactsWithPeople: true,
+    generatesSyntheticContent: true,
+    assistiveEditingOnly: "unknown",
+  });
+
+  const report = coverage(log);
+  assert.equal(report.covered, false);
+  assert.deepEqual(
+    report.open.map((question) => question.obligation),
+    ["art50-2"],
+  );
+  assert.deepEqual(
+    report.obligations.map((duty) => duty.obligation),
+    ["art50-1"],
+  );
+  assert.equal(report.gaps.length, 2);
+  assert.match(report.gaps[0], /unanswered/);
+  assert.match(report.gaps[1], /art50-1/);
+});
+
+// Reading past a record that does not name its obligation would turn an unnamed
+// duty into no duty at all, which is the one reading a gap can hide behind.
+test("an applied duty the record does not name is read as far as it can be", () => {
+  const log = new EvidenceLog({ now: clock() });
+  log.append("assessment", { applies: [{ measure: "inform-before-interaction" }] });
+
+  const report = coverage(log);
+  assert.equal(report.covered, false);
+  assert.equal(report.obligations.length, 1);
+  assert.equal(report.obligations[0].measure, "inform-before-interaction");
+  assert.match(report.obligations[0].obligation, /does not name/);
+  assert.match(report.obligations[0].article, /does not name/);
+  assert.match(report.gaps[0], /no record of a notice going out for it/);
+});
+
+test("an applied duty with no measure at all is reported rather than passed", () => {
+  const log = new EvidenceLog({ now: clock() });
+  log.append("assessment", { applies: [{ obligation: "art50-1", article: "Article 50(1)" }] });
+
+  const report = coverage(log);
+  assert.equal(report.covered, false);
+  assert.deepEqual(report.obligations, []);
+  assert.match(report.gaps[0], /no measure it names/);
+  assert.match(report.gaps[0], /cannot check/);
+});
+
+test("an open question the record does not spell out still reads as a question", () => {
+  const log = new EvidenceLog({ now: clock() });
+  log.append("assessment", { needsReview: [{}] });
+
+  const report = coverage(log);
+  assert.equal(report.covered, false);
+  assert.equal(report.open.length, 1);
+  assert.match(report.open[0].question, /does not name/);
+  assert.match(report.gaps[0], /is unanswered/);
+});
+
+// Dropping the last line leaves a chain that still verifies, which is exactly
+// why coverage is read from the records and not from the chain alone.
+test("a file with its last record removed verifies and shows less", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  const handler = withDisclosure(jsonHandler, chatbot, { ...notice, log });
+  await handler(new Request("https://example.com/chat"));
+
+  const lines = log.toJSONL().split("\n").filter((line) => line !== "");
+  const shortened = EvidenceLog.fromJSONL(`${lines[0]}\n`);
+
+  assert.equal(shortened.verify().ok, true);
+  const report = coverage(shortened);
+  assert.equal(report.covered, false);
+  assert.deepEqual(report.gaps, [
+    "Article 50(1) (art50-1): no record of a notice going out for it",
+  ]);
+});
+
+// Taking one out of the middle does break it, and the reading says where.
+test("a record removed from the middle breaks the chain at the record that follows", async () => {
+  const log = new EvidenceLog({ now: clock() });
+  const handler = withDisclosure(jsonHandler, chatbot, { ...notice, log });
+  await handler(new Request("https://example.com/chat"));
+  await handler(new Request("https://example.com/chat/stream"));
+
+  const lines = log.toJSONL().split("\n").filter((line) => line !== "");
+  const edited = EvidenceLog.fromJSONL(`${lines[0]}\n${lines[2]}\n`);
+
+  const report = coverage(edited);
+  assert.equal(report.covered, false);
+  assert.match(report.gaps[0], /does not verify at record #1/);
+  assert.match(report.gaps[0], /expected seq 1, found 2/);
 });
