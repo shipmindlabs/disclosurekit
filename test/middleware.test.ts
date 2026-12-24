@@ -93,6 +93,70 @@ test("a non-JSON response keeps its body and still gets the header", async () =>
   assert.equal(response.headers.get(DISCLOSURE_HEADER), "art50-1");
 });
 
+// A status that cannot carry a body still carries the disclosure, whatever its
+// content type claims.
+for (const status of [204, 205, 304]) {
+  test(`a ${status} with a JSON content type keeps its null body`, async () => {
+    const log = new EvidenceLog();
+    const emptyHandler = () =>
+      new Response(null, { status, headers: { "content-type": "application/json" } });
+    const response = await withDisclosure(emptyHandler, chatbot, {
+      ...notice,
+      log,
+      injectJsonKey: "disclosure",
+    })(new Request("https://example.com/chat"));
+
+    assert.equal(response.status, status);
+    assert.equal(response.body, null);
+    assert.equal(response.headers.get(DISCLOSURE_HEADER), "art50-1");
+    assert.deepEqual(
+      log.entries.map((entry) => entry.kind),
+      ["assessment", "disclosure-shown"],
+    );
+  });
+}
+
+test("a body that is not valid JSON is served exactly as it came", async () => {
+  const log = new EvidenceLog();
+  const brokenHandler = () =>
+    new Response("{not json", {
+      headers: { "content-type": "application/json", "content-length": "9" },
+    });
+  const response = await withDisclosure(brokenHandler, chatbot, {
+    ...notice,
+    log,
+    injectJsonKey: "disclosure",
+  })(new Request("https://example.com/chat"));
+
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "{not json");
+  assert.equal(response.headers.get("content-length"), "9");
+  assert.equal(response.headers.get(DISCLOSURE_HEADER), "art50-1");
+  assert.deepEqual(
+    log.entries.map((entry) => entry.kind),
+    ["assessment", "disclosure-shown"],
+  );
+});
+
+test("an empty JSON body stays empty", async () => {
+  const log = new EvidenceLog();
+  const emptyHandler = () =>
+    new Response("", { headers: { "content-type": "application/json" } });
+  const response = await withDisclosure(emptyHandler, chatbot, {
+    ...notice,
+    log,
+    injectJsonKey: "disclosure",
+  })(new Request("https://example.com/chat"));
+
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "");
+  assert.equal(response.headers.get(DISCLOSURE_HEADER), "art50-1");
+  assert.deepEqual(
+    log.entries.map((entry) => entry.kind),
+    ["assessment", "disclosure-shown"],
+  );
+});
+
 test("status and existing headers survive the wrapper", async () => {
   const handler = withDisclosure(
     () =>

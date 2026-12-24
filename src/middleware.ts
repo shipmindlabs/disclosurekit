@@ -21,10 +21,14 @@ export type MiddlewareOptions = Notice & {
   /**
    * Adds the statement to JSON responses under this key. Off by default: a
    * response body belongs to the service, and silently reshaping it would be
-   * the kind of surprise that gets a library removed.
+   * the kind of surprise that gets a library removed. A body that is empty or
+   * does not parse is served as it came.
    */
   readonly injectJsonKey?: string;
 };
+
+/** Statuses that cannot carry a body: `new Response` throws if given one. */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 /**
  * Wrap a handler so its responses carry the disclosure.
@@ -56,11 +60,13 @@ export function withDisclosure(
       headers.set(name, value);
     }
 
-    let body: BodyInit | null = response.body;
-    if (options.injectJsonKey && isJSON(response)) {
-      const payload = await response.clone().json();
-      body = JSON.stringify(inject(payload, options.injectJsonKey, disclosure.statement));
-      headers.delete("content-length");
+    let rewritten: string | undefined;
+    if (options.injectJsonKey && isJSON(response) && !NULL_BODY_STATUSES.has(response.status)) {
+      const payload = parseJSON(await response.clone().text());
+      if (payload !== undefined) {
+        rewritten = JSON.stringify(inject(payload, options.injectJsonKey, disclosure.statement));
+        headers.delete("content-length");
+      }
     }
 
     // What was shown, where and in which words: kept whole, so that one line
@@ -73,7 +79,9 @@ export function withDisclosure(
       locale: disclosure.locale,
     });
 
-    return new Response(body, {
+    // `response.body` is read only here because clone() replaces the stream
+    // behind it; a reference taken earlier would be locked.
+    return new Response(rewritten ?? response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
@@ -90,6 +98,15 @@ export { DISCLOSURE_HEADER };
 
 function isJSON(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").includes("application/json");
+}
+
+/** The parsed payload, or undefined — which no JSON text parses to — when there is none. */
+function parseJSON(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 function inject(payload: unknown, key: string, statement: string): unknown {
