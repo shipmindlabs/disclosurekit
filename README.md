@@ -425,6 +425,10 @@ for line in open("evidence.jsonl", encoding="utf-8"):
     previous = record["hash"]
 ```
 
+When the file is read back with `EvidenceLog.fromJSONL()`, a damaged line — cut
+off mid-write, or not a JSON object — is refused by number with an
+`UnreadableEvidence` error.
+
 A record outlives the code that wrote it, which is why it is a line of JSON and
 not an object graph only this package can open.
 

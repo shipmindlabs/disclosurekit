@@ -78,6 +78,24 @@ export class UnrecordableDetail extends Error {
 }
 
 /**
+ * Raised instead of loading a file with a line that is not a record.
+ *
+ * A write cut off halfway leaves a line that does not parse, and an array or a
+ * bare value parses but can never be a record. Either way the reader needs to
+ * know which line to look at.
+ */
+export class UnreadableEvidence extends Error {
+  /** The physical line in the file, counted from 1 with blank lines included. */
+  readonly line: number;
+
+  constructor(line: number, why: string, options?: ErrorOptions) {
+    super(`the evidence cannot be read: line ${line} is ${why}`, options);
+    this.name = "UnreadableEvidence";
+    this.line = line;
+  }
+}
+
+/**
  * Reduce a value to what JSON can carry, or refuse it.
  *
  * `toJSON` is honoured exactly where `JSON.stringify` honours it, so a Date is
@@ -146,6 +164,20 @@ function canonical(value: unknown): string {
 
 function digest(parts: Omit<Entry, "hash">): string {
   return createHash(HASH_ALGORITHM).update(canonical(parts)).digest("hex");
+}
+
+/** Parse one line of an export. Whether the record holds is for `verify()` to say. */
+function readLine(text: string, line: number): Entry {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw new UnreadableEvidence(line, "not JSON", { cause });
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new UnreadableEvidence(line, "JSON but not an object");
+  }
+  return value as Entry;
 }
 
 export type VerifyResult =
@@ -242,11 +274,17 @@ export class EvidenceLog {
     return this.#entries.map((entry) => canonical(entry) + "\n").join("");
   }
 
+  /**
+   * Read an export back. Blank lines are skipped; the first line that is not a
+   * JSON object throws `UnreadableEvidence`. The chain is not checked here —
+   * that is what `verify()` is for.
+   */
   static fromJSONL(text: string): EvidenceLog {
-    const entries = text
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as Entry);
+    const entries: Entry[] = [];
+    for (const [index, line] of text.split("\n").entries()) {
+      if (line.trim() === "") continue;
+      entries.push(readLine(line, index + 1));
+    }
     return new EvidenceLog({ entries });
   }
 }

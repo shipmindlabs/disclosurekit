@@ -54,6 +54,7 @@ export {
   EVIDENCE_FORMAT,
   GENESIS,
   HASH_ALGORITHM,
+  UnreadableEvidence,
   UnrecordableDetail,
   type Entry,
   type EventKind,

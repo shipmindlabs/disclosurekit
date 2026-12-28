@@ -9,6 +9,7 @@ import {
   EVIDENCE_FORMAT,
   GENESIS,
   HASH_ALGORITHM,
+  UnreadableEvidence,
   UnrecordableDetail,
   type Entry,
 } from "../src/log.ts";
@@ -508,6 +509,70 @@ test("an empty export is an empty file, and blank lines in one are not records",
     .map((line) => `${line}\n\n`)
     .join("");
   const restored = EvidenceLog.fromJSONL(padded);
+  assert.deepEqual(restored.entries, log.entries);
+  assert.equal(restored.verify().ok, true);
+});
+
+// A process that died mid-write leaves exactly this file behind.
+test("a last line cut off mid-write is refused by its number", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", { obligations: ["art50-1"] });
+  log.append("disclosure-shown", { path: "/chat" });
+  log.append("disclosure-shown", { path: "/chat/stream" });
+
+  assert.throws(
+    () => EvidenceLog.fromJSONL(log.toJSONL().slice(0, -4)),
+    (error: unknown) => {
+      assert.ok(error instanceof UnreadableEvidence);
+      assert.equal(error.name, "UnreadableEvidence");
+      assert.equal(error.line, 3);
+      assert.match(error.message, /line 3 is not JSON/);
+      return true;
+    },
+  );
+});
+
+test("a line that is JSON but not an object is refused by its number", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+
+  for (const line of ["[1,2]", "null", "42", '"a string"']) {
+    assert.throws(
+      () => EvidenceLog.fromJSONL(`${log.toJSONL()}${line}\n`),
+      (error: unknown) => {
+        assert.ok(error instanceof UnreadableEvidence);
+        assert.equal(error.line, 2);
+        assert.match(error.message, /line 2 is JSON but not an object/);
+        return true;
+      },
+    );
+  }
+});
+
+// The number has to be the one an editor shows, and the first damaged line is
+// the one reported.
+test("blank lines count towards the number of a refused line", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+
+  assert.throws(
+    () => EvidenceLog.fromJSONL(`\n${log.toJSONL()}\n[1,2]\n{"seq":\n`),
+    (error: unknown) => {
+      assert.ok(error instanceof UnreadableEvidence);
+      assert.equal(error.line, 4);
+      assert.match(error.message, /not an object/);
+      return true;
+    },
+  );
+});
+
+test("a blank line between records still loads and verifies", () => {
+  const log = new EvidenceLog({ now: fixedClock() });
+  log.append("assessment", {});
+  log.append("disclosure-shown", { path: "/chat" });
+
+  const [first, second] = log.toJSONL().split("\n");
+  const restored = EvidenceLog.fromJSONL(`${first}\n\n${second}\n`);
   assert.deepEqual(restored.entries, log.entries);
   assert.equal(restored.verify().ok, true);
 });
